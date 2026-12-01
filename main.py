@@ -21,7 +21,6 @@ warnings.filterwarnings("ignore")
 torch.cuda.empty_cache()
 
 def run_single_experiment(args):
-    """单次完整的端到端训练与评估流程"""
     seed = args.seed
     random.seed(seed)
     np.random.seed(seed)
@@ -62,7 +61,6 @@ def run_single_experiment(args):
         Logger.epoch_start(e)
         model.set_epoch(e)
         
-        # ----------------- 训练阶段 -----------------
         model.train()
         epoch_loss = 0.0
         epoch_task_loss = 0.0  
@@ -86,12 +84,8 @@ def run_single_experiment(args):
         
         Logger.epoch_end(e, total_loss=avg_loss, task_loss=avg_task_loss)
 
-        # 使用当前 Epoch 结束时的同一组模型参数重新遍历训练集，按类别
-        # 计算因果属性/拓扑均值，供评估和下一 Epoch 的 Flashback 使用。
         model.recompute_class_prototypes(train_loader)
 
-        # ----------------- 训练集、验证集与测试集评估 -----------------
-        # 测试结果仅用于逐轮观察；模型保存和早停始终只依据验证集。
         train_score = model.evaluate_model(
             train_loader,
             metric_name=valid_metric,
@@ -103,7 +97,6 @@ def run_single_experiment(args):
         Logger.metric('valid', valid_metric.upper(), val_score)
         Logger.metric('test', valid_metric.upper(), test_score)
         
-        # ----------------- 最佳模型保存与早停 -----------------
         if val_score > model.best_val_score:
             model.best_val_score = val_score
             model.best_states = copy.deepcopy(model.state_dict())
@@ -116,7 +109,6 @@ def run_single_experiment(args):
             Logger.early_stop(patience_counter)
             break
 
-    # ================= 训练结束，返回最佳结果 =================
     if model.best_states is not None:
         model.load_state_dict(model.best_states)
         # Restore all epoch-dependent coefficients to the selected checkpoint.
@@ -145,7 +137,6 @@ def main():
     
     for r in range(runs):
         print(f"\n====================  {r+1} / {runs}  ====================")
-        # 每轮从操作系统随机源独立生成，不再由命令行指定固定种子。
         args.seed = secrets.randbelow(2**31 - 1) + 1
         run_seeds.append(args.seed)
         Logger.info(f"Random Run Seed: {args.seed}")

@@ -12,7 +12,6 @@ from nets import AtomEncoder, BWGNN
 
 
 class DualBranchModel(nn.Module):
-    """ST 属性边权/硬拓扑双分支模型。"""
 
     def __init__(self, args):
         super().__init__()
@@ -67,7 +66,6 @@ class DualBranchModel(nn.Module):
                 nn.Linear(self.hidden_dim, self.hidden_dim),
             ).to(self.device)
 
-        # 该 GNN 只为边选择器产生上下文化的节点表示。
         self.selector_gnn = BWGNN(
             self.hidden_dim,
             self.hidden_dim,
@@ -80,12 +78,9 @@ class DualBranchModel(nn.Module):
             nn.ReLU(),
             nn.Linear(self.hidden_dim, 2),
         ).to(self.device)
-        # 两个 logit 分别表示因果类和环境类，使用相等的初始偏置。
         with torch.no_grad():
             self.edge_selector[-1].bias.zero_()
 
-        # 因果/环境属性分支共用同一个 BWGNN。两类 ST 边权会被合成一个
-        # 不相连的大图并只执行一次前向，共享参数并逐节点进行 LayerNorm。
         self.attribute_gnn = BWGNN(
             self.hidden_dim,
             self.hidden_dim,
@@ -93,7 +88,6 @@ class DualBranchModel(nn.Module):
             dropout=args.dropout,
             mol_encoder=args.mol_encoder,
         ).to(self.device)
-        # 纯拓扑统计直接拼在 D 维属性表示后面；名称也用于后续解释输出。
         self.topology_feature_names = (
             'active_node_ratio',
             'selected_edge_ratio',
@@ -109,7 +103,6 @@ class DualBranchModel(nn.Module):
             'cycle5_density',
         )
         self.topology_dim = len(self.topology_feature_names)
-        # 因果/环境拓扑共用无仿射 LayerNorm，逐图归一化结构特征。
         self.topology_norm = nn.LayerNorm(
             self.topology_dim, elementwise_affine=False
         ).to(self.device)
@@ -120,8 +113,6 @@ class DualBranchModel(nn.Module):
             nn.Sigmoid(),
         ).to(self.device)
         self.representation_dim = self.hidden_dim + self.topology_dim
-        # 每类保存一个原始均值属性原型和一个原始均值拓扑原型。
-        # 原型由每个 Epoch 结束时的完整训练集计算，不保存实例级表示。
         self.register_buffer(
             'attribute_prototypes',
             torch.zeros(args.nclass, self.hidden_dim, device=self.device),
@@ -265,12 +256,8 @@ class DualBranchModel(nn.Module):
         ) = self._softmax_edge_assignments(
             edge_logits, edge_batch
         )
-        # ST：前向严格等于硬掩码，反向通过软概率传递梯度。
         causal_weight = causal_hard + (causal_prob - causal_prob.detach())
         environment_weight = 1.0 - causal_weight
-        # 将无向边 ST 权重还原到 PyG 的有向边顺序，供 Attribute-BWGNN 使用。
-        # 输入中若已有自环，则两个属性分支都保留该自环；其余自环由
-        # PolyConv 统一补充，且权重同样为 1。
         directed_causal_weight = directed_logits.new_ones(directed_logits.size(0))
         directed_environment_weight = directed_logits.new_ones(directed_logits.size(0))
         if inverse.numel() > 0:
@@ -288,7 +275,6 @@ class DualBranchModel(nn.Module):
 
     @staticmethod
     def _soft_node_gate(pairs, pair_weights, num_nodes):
-        """由关联软边权生成连续的节点活跃门控。"""
         incident_mass = pair_weights.new_zeros(num_nodes)
         if pairs.size(0) > 0:
             incident_mass = incident_mass.index_add(0, pairs[:, 0], pair_weights)
@@ -326,7 +312,6 @@ class DualBranchModel(nn.Module):
         return pooled
 
     def _attribute_branch_nodes(self, data, x_encoded, edge_attr, masks):
-        """一次共享 BWGNN 前向同时计算因果与环境节点属性。"""
         num_nodes = x_encoded.size(0)
         combined_x = torch.cat([x_encoded, x_encoded], dim=0)
         combined_edge_index = torch.cat(
@@ -367,7 +352,6 @@ class DualBranchModel(nn.Module):
         node_batch,
         batch_size,
     ):
-        """由前向为 0/1、反向可导的 ST 子图计算 12 维拓扑统计。"""
         num_nodes = node_batch.numel()
         dtype, device = hard_weights.dtype, node_batch.device
         nodes_per_graph = scatter_sum(
@@ -419,8 +403,6 @@ class DualBranchModel(nn.Module):
         mean_degree_scaled = mean_degree / (mean_degree + 1.0)
         degree_variance_scaled = degree_variance / (degree_variance + 1.0)
 
-        # 将 batch 内变长图填充为稠密邻接批次，一次性完成小矩阵乘法；
-        # 比逐图 Python 循环更适合服务器 GPU。
         node_counts_long = scatter_sum(
             torch.ones(num_nodes, dtype=torch.long, device=device),
             node_batch,
@@ -533,8 +515,6 @@ class DualBranchModel(nn.Module):
         stacked_topology = torch.cat([causal_stats, environment_stats], dim=0)
         normalized_topology = self.topology_norm(stacked_topology)
         causal_topology, environment_topology = normalized_topology.chunk(2, dim=0)
-        # 门控只读取各自硬子图的结构统计，输出一个图级标量 alpha。
-        # alpha 越大越偏向均值池化，越小越偏向规模校准的求和池化。
         causal_attr = self._attribute_pool(
             causal_nodes,
             data.batch,
@@ -697,7 +677,6 @@ class DualBranchModel(nn.Module):
         else:
             loss_intervention = logits_base.sum() * 0.0
 
-        # 保留现有干预调度：当前干预权重为 1-lambda，warm-up 时为 0。
         lambda_cls = 1.0 - self.current_lambda_intervention
         total_loss = (
             lambda_cls * loss_cls

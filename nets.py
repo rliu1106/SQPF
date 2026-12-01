@@ -8,12 +8,9 @@ from torch_geometric.nn import MessagePassing
 from torch_geometric.utils import add_remaining_self_loops
 from torch_scatter import scatter_sum
 
-# 导入分子图特征映射字典
 try:
     from GOOD.utils.data import x_map, e_map
 except ImportError:
-    # DrugOOD/OGB 分子具有 9 个原子字段和 3 个化学键字段；使用 OGB
-    # 官方维度作为无 GOOD 环境下的兼容后备，避免多字段 embedding 越界。
     from ogb.utils.features import get_atom_feature_dims, get_bond_feature_dims
 
     x_map = {
@@ -27,7 +24,6 @@ except ImportError:
 
 
 def calculate_theta2(d):
-    """计算 Beta 小波滤波器的多项式展开系数"""
     thetas = []
     x = sympy.symbols('x')
     for i in range(d + 1):
@@ -39,7 +35,6 @@ def calculate_theta2(d):
 
 
 class PolyConv(MessagePassing):
-    """基于多项式逼近的图卷积层 (完美融合边特征与数值稳定性增强)"""
     def __init__(self, in_feats, out_feats, theta, activation=F.leaky_relu, lin=False, bias=False):
         super(PolyConv, self).__init__(aggr='add')
         self._theta = theta
@@ -54,7 +49,6 @@ class PolyConv(MessagePassing):
         num_nodes = x.size(0)
         edge_index, edge_weight = add_remaining_self_loops(edge_index, edge_weight, fill_value=1., num_nodes=num_nodes)
         
-        # 补齐 edge_attr 的自环（自环的边特征用 0 向量填补）
         if edge_attr is not None:
             num_edges = edge_attr.size(0)
             num_self_loops = edge_index.size(1) - num_edges
@@ -68,7 +62,6 @@ class PolyConv(MessagePassing):
         row, col = edge_index[0], edge_index[1]
         deg = scatter_sum(edge_weight, col, dim=0, dim_size=num_nodes)
         
-        # 数值防除零增强
         deg_inv_sqrt = (deg + 1e-12).pow(-0.5)
         deg_inv_sqrt[deg == 0] = 0.0
         norm = deg_inv_sqrt[row] * edge_weight * deg_inv_sqrt[col]
@@ -76,7 +69,6 @@ class PolyConv(MessagePassing):
         h = self._theta[0] * x
         feat = x
         for k in range(1, self._k):
-            # 将 edge_attr 传入 propagate
             msg_pass = self.propagate(edge_index, x=feat, norm=norm, edge_attr=edge_attr)
             feat = feat - msg_pass
             h = h + self._theta[k] * feat
@@ -84,14 +76,12 @@ class PolyConv(MessagePassing):
         return self.activation(self.linear(h)) if self.lin else h
 
     def message(self, x_j, norm, edge_attr):
-        # 核心改进：在消息传递时完美融合化学键特征
         if edge_attr is not None:
             x_j = F.relu(x_j + edge_attr)
         return norm.view(-1, 1) * x_j
 
 
 class AtomEncoder(torch.nn.Module):
-    """分子节点（原子）特征编码器"""
     def __init__(self, nhid):
         super(AtomEncoder, self).__init__()
         self.atom_embedding_list = torch.nn.ModuleList()
@@ -109,7 +99,6 @@ class AtomEncoder(torch.nn.Module):
 
 
 class BondEncoder(torch.nn.Module):
-    """分子化学键特征编码器"""
     def __init__(self, nhid):
         super(BondEncoder, self).__init__()
         self.bond_embedding_list = torch.nn.ModuleList()
@@ -127,7 +116,6 @@ class BondEncoder(torch.nn.Module):
 
 
 class BWGNN(nn.Module):
-    """强化版 Beta 小波主干图神经网络 (支持化学键与Dropout)"""
     def __init__(
         self,
         in_feats,
@@ -140,7 +128,6 @@ class BWGNN(nn.Module):
         self.mol_encoder = mol_encoder
         self.dropout = dropout
         
-        # AtomEncoder 已在 model.py 外部调用，内部仅需实例化 BondEncoder 处理边特征
         if self.mol_encoder:
             self.bond_encoder = BondEncoder(h_feats)
 
